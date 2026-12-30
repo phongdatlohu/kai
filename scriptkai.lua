@@ -5,6 +5,10 @@ local RunService = game:GetService("RunService")
 
 local INTERVAL_SECONDS = 15 * 60
 local STOP_KEY = Enum.KeyCode.End
+-- Names from a vfx_scan.lua run with Draco V4 active (scan of 2026-12-30).
+-- That these are the circle and the orange tint is inferred from the names.
+local CIRCLE_NAMES = { "FieldModel", "ThornModel" }
+local CIRCLE_TRANSPARENCY = 1
 -- Graphics/FPS flags only, as ["FlagName"] = "value". Empty means not configured.
 local FAST_FLAGS = {
     ["FIntDebugForceMSAASamples"] = "1",
@@ -80,7 +84,7 @@ local menuGui = create("ScreenGui", {
     Name = "AutoMenuGui", ResetOnSpawn = false, DisplayOrder = 999, Parent = guiParent,
 })
 local panel = create("Frame", {
-    Size = UDim2.fromOffset(240, 238), Position = UDim2.fromOffset(12, 120),
+    Size = UDim2.fromOffset(240, 438), Position = UDim2.fromOffset(12, 120),
     BackgroundColor3 = Color3.fromRGB(45, 45, 45), BorderSizePixel = 0, Parent = menuGui,
 })
 create("UICorner", { CornerRadius = UDim.new(0, 8), Parent = panel })
@@ -222,6 +226,211 @@ local setDash = addToggle(4, "DASH", function(value)
     return true
 end)
 
+local Lighting = game:GetService("Lighting")
+local boostGeneration = 0
+local boostConnection
+local originals = {}
+
+local function override(object, property, value)
+    local ok, old = pcall(function()
+        return object[property]
+    end)
+    if not ok or old == value or not pcall(function() object[property] = value end) then
+        return
+    end
+    originals[object] = originals[object] or {}
+    if originals[object][property] == nil then
+        originals[object][property] = old
+    end
+end
+
+local function simplify(object)
+    if object:IsA("ParticleEmitter") or object:IsA("Trail") or object:IsA("Beam")
+        or object:IsA("Smoke") or object:IsA("Fire") or object:IsA("Sparkles")
+        or object:IsA("PostEffect") then
+        override(object, "Enabled", false)
+    elseif object:IsA("Decal") then
+        override(object, "Transparency", 1)
+    elseif object:IsA("BasePart") and not object:IsA("Terrain") then
+        override(object, "CastShadow", false)
+        override(object, "Material", Enum.Material.SmoothPlastic)
+        override(object, "Reflectance", 0)
+    end
+end
+
+local setBoost = addToggle(5, "FPS BOOST", function(value)
+    boostGeneration += 1
+    local current = boostGeneration
+    if value then
+        override(Lighting, "GlobalShadows", false)
+        override(workspace.Terrain, "WaterWaveSize", 0)
+        override(workspace.Terrain, "WaterReflectance", 0)
+        boostConnection = workspace.DescendantAdded:Connect(simplify)
+        task.spawn(function()
+            for _, root in ipairs({ Lighting, workspace }) do
+                for index, object in ipairs(root:GetDescendants()) do
+                    if current ~= boostGeneration then
+                        return
+                    end
+                    simplify(object)
+                    if index % 500 == 0 then
+                        task.wait()
+                    end
+                end
+            end
+        end)
+    else
+        if boostConnection then
+            boostConnection:Disconnect()
+            boostConnection = nil
+        end
+        for object, properties in pairs(originals) do
+            for property, old in pairs(properties) do
+                pcall(function() object[property] = old end)
+            end
+        end
+        table.clear(originals)
+    end
+    return true
+end)
+
+local tintOn = false
+local tintOriginals = {}
+
+local function holdTint()
+    for _, root in ipairs({ Lighting, workspace.CurrentCamera }) do
+        for _, effect in ipairs(root:GetChildren()) do
+            if effect:IsA("ColorCorrectionEffect") and effect.Enabled then
+                if tintOriginals[effect] == nil then
+                    tintOriginals[effect] = true
+                end
+                effect.Enabled = false
+            end
+        end
+    end
+end
+
+connect(RunService.RenderStepped, function()
+    if tintOn then
+        holdTint()
+    end
+end)
+
+local setTint = addToggle(6, "XÓA LÓA MÀU", function(value)
+    tintOn = value
+    if not value then
+        for effect in pairs(tintOriginals) do
+            pcall(function() effect.Enabled = true end)
+        end
+        table.clear(tintOriginals)
+    end
+    return true
+end)
+
+local circleOriginals = {}
+local circleConnection
+local circleOn = false
+
+local function fadedValue(value)
+    return 1 - (1 - value) * (1 - CIRCLE_TRANSPARENCY)
+end
+
+local function inCircle(object)
+    while object and object ~= workspace do
+        if table.find(CIRCLE_NAMES, object.Name) then
+            return true
+        end
+        object = object.Parent
+    end
+    return false
+end
+
+local function fade(item)
+    if circleOriginals[item] or not inCircle(item) then
+        return
+    end
+    local faded
+    if item:IsA("BasePart") or item:IsA("Decal") then
+        faded = fadedValue(item.Transparency)
+    elseif item:IsA("ParticleEmitter") or item:IsA("Beam") or item:IsA("Trail") then
+        local keypoints = {}
+        for _, point in ipairs(item.Transparency.Keypoints) do
+            table.insert(keypoints, NumberSequenceKeypoint.new(point.Time, fadedValue(point.Value)))
+        end
+        faded = NumberSequence.new(keypoints)
+    else
+        return
+    end
+    circleOriginals[item] = { old = item.Transparency, faded = faded }
+    item.Transparency = faded
+    if item:IsA("ParticleEmitter") then
+        item:Clear()
+    end
+end
+
+-- The game may tween these back, so the faded value is reapplied every frame.
+connect(RunService.RenderStepped, function()
+    if not circleOn then
+        return
+    end
+    for item, state in pairs(circleOriginals) do
+        if not item.Parent then
+            circleOriginals[item] = nil
+        elseif item.Transparency ~= state.faded then
+            item.Transparency = state.faded
+        end
+    end
+end)
+
+local setCircle, circleButton = addToggle(7, "XÓA VÒNG", function(value)
+    circleOn = value
+    if value then
+        circleConnection = workspace.DescendantAdded:Connect(function(object)
+            task.defer(fade, object)
+        end)
+        for _, object in ipairs(workspace:GetDescendants()) do
+            fade(object)
+        end
+    else
+        if circleConnection then
+            circleConnection:Disconnect()
+            circleConnection = nil
+        end
+        for item, state in pairs(circleOriginals) do
+            pcall(function() item.Transparency = state.old end)
+        end
+        table.clear(circleOriginals)
+    end
+    return true
+end)
+if #CIRCLE_NAMES == 0 then
+    circleButton.Text = "VÒNG: CHƯA CÀI"
+    circleButton.Interactable = false
+end
+
+local TeleportService = game:GetService("TeleportService")
+local rejoinButton = addButton(8)
+rejoinButton.Text = "REJOIN"
+rejoinButton.BackgroundColor3 = Color3.new(0, 0, 0)
+
+connect(TeleportService.TeleportInitFailed, function(who, result, message)
+    if who == player then
+        warn("[Menu] rejoin failed:", result, message)
+        rejoinButton.Text = "REJOIN LỖI"
+    end
+end)
+
+connect(rejoinButton.Activated, function()
+    rejoinButton.Text = "ĐANG VÀO LẠI..."
+    local ok, err = pcall(function()
+        TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, player)
+    end)
+    if not ok then
+        warn("[Menu] rejoin failed:", err)
+        rejoinButton.Text = "REJOIN LỖI"
+    end
+end)
+
 local dragInput, dragStart, startPosition
 connect(title.InputBegan, function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1
@@ -261,6 +470,9 @@ end)
 local function stop()
     setAfk(false)
     setDash(false)
+    setBoost(false)
+    setTint(false)
+    setCircle(false)
     setBlack(false)
     setFlags(false)
     for _, connection in ipairs(connections) do
